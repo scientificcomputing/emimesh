@@ -86,7 +86,7 @@ def neurites(work):
     c = np.rint((SITE - np.asarray(img.origin)) / DX - 0.5).astype(int)
     lo = np.maximum(c - WINDOW, 0)
     win = np.ascontiguousarray(lab[tuple(slice(a, b + WINDOW + 1) for a, b in zip(lo, c))])
-    sep = separate_cells(win, origin=tuple(lo), verbose=False)
+    sep = separate_cells(win, prepass=False, origin=tuple(lo), verbose=False)
     sl = tuple(slice(b - a - HALF, b - a + HALF) for a, b in zip(lo, c))
     a, b = win[sl], sep[sl]
     changed = a != b
@@ -154,7 +154,12 @@ def row(before, after):
 
 def main(out, work):
     img = crossing()
-    rows = [("two crossing one-voxel processes", row(img, separate_cells(img, verbose=False)))]
+    rows = [
+        (
+            "two crossing one-voxel processes",
+            row(img, separate_cells(img, prepass=False, verbose=False)),
+        )
+    ]
     ra, rb = neurites(Path(work))
     rows.append(("neurites in the fan-shaped body (16 nm)", row(ra, rb)))
 

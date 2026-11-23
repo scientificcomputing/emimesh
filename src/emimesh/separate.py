@@ -3,11 +3,12 @@ Separation of touching cells by small local integer programs.
 
 Every cell must be surrounded by extracellular space (ECS, label 0): no two
 different cells may touch, at a face, an edge or a corner (26-neighbourhood).
-separate_cells removes the contacts that a fast pass (nbmorph's
-separate_labels) leaves, without the shortcuts that pass cannot avoid there:
-no piece of a cell is cut off or deleted, every piece stays connected, and no
-pinch is created. Topology is otherwise free to change (a tunnel may open or
-close where that is the cheapest way out).
+separate_cells first removes most contacts by fast passes that keep every
+cell's topology (nbmorph's separate_labels, remove_pinches), then solves the
+contacts they leave by small 0/1 programs, without the shortcuts those passes
+cannot take there: no piece of a cell is cut off or deleted, every piece stays
+connected, and no pinch is created. Topology is otherwise free to change there
+(a tunnel may open or close where that is the cheapest way out).
 
 Each contact site is solved in a small box (radius R, plus a fixed margin of 2)
 as a 0/1 program with HiGHS: the voxels within distance d of a contact are free,
@@ -28,7 +29,7 @@ Blockwise: sites are taken per cell of a lattice of cell x cell voxels in
 whole-image coordinates (origin), and the lattice cells are processed in the
 8 colours of their index parities. Lattice cells of one colour are at least
 cell voxels apart, more than a site reads (CROP) plus what a site changes
-(WRITE), so they are independent and run in parallel (workers processes); the
+(WRITE), so they are independent and run in parallel (num_threads processes); the
 sites of one lattice cell are solved one after another, in a fixed order.
 HiGHS runs on one thread without a time limit, so every step is deterministic
 and a block with a margin gets the same result as the whole image away from its
@@ -45,6 +46,7 @@ import cc3d
 import numba as nb
 import numpy as np
 from imagemesh.pinches import FACES, _cube_ok, _pinched_cubes, remove_pinches
+from nbmorph import separate_labels
 from scipy import ndimage as ndi
 
 O26 = [o for o in itertools.product((-1, 0, 1), repeat=3) if o != (0, 0, 0)]
@@ -664,9 +666,11 @@ def _init_worker():
 
 def separate_cells(
     img,
+    side="smooth",
+    prepass=True,
+    num_threads=1,
     cell=20,
     max_rounds=4,
-    workers=1,
     polish=True,
     time_limit=60.0,
     origin=(0, 0, 0),
@@ -674,24 +678,66 @@ def separate_cells(
     return_stats=False,
 ):
     """
-    Separate all touching cells of img (0 = ECS) with every piece of every cell kept
-    and connected and no new pinch, changing as few voxels as possible per site; see
-    the module docstring. Meant after nbmorph's separate_labels, for the contacts it
-    leaves. Returns a separated copy (and a list of per-round stats, if return_stats).
+    Separate all touching cells of img (0 = ECS) by ECS, with every piece of every
+    cell kept and connected and no new pinch. Returns a separated copy (and a list of
+    stats, if return_stats: the prepass, then one entry per round of the programs).
+
+    With prepass (default), most contacts are removed first by fast passes that keep
+    every cell's topology: nbmorph's separate_labels (side), remove_pinches for the
+    pinches that pass creates, and separate_labels with avoid_pinches. The contacts
+    left (typically well below 1 %) are solved as small 0/1 programs (see the module
+    docstring), changing as few voxels as possible per site. Without the prepass
+    every contact is solved as a program: the same guarantees, but much slower, and
+    a thicker ECS where many voxels touch.
+
+    Blockwise: a block with a halo gets the same result as the whole image away
+    from its sides; the reaches of the steps add up (3 * (4 + 4) voxels per
+    separate_labels call, that of remove_pinches, and CROP + cell for the programs).
 
     Args:
-        img (np.ndarray): 3D label image.
+        img (np.ndarray): 3D label image (for blocks: the whole image's labels).
+        side (str): Which voxel of a contact the first separate_labels empties:
+            "smooth" (one-voxel ECS layer, the more convex side), "both" (two-voxel
+            layer), or "label"; see nbmorph.separate_labels.
+        prepass (bool): Run the fast topology-keeping passes before the programs.
+        num_threads (int): Numba threads of the prepass and processes for the
+            programs (process_image passes its num_threads).
         cell (int): Lattice cell size in voxels (>= CROP + WRITE = 18). Sites are
             taken per lattice cell; same-colour cells run in parallel.
-        max_rounds (int): Passes over the 8 colours (stops when no contact is left).
-        workers (int): Processes for the lattice cells of one colour.
+        max_rounds (int): Passes of the programs over the 8 colours (stops when no
+            contact is left).
         polish (bool): Re-solve with growth when a solution is above the lower bound.
         time_limit (float): Safety stop per HiGHS run in seconds; a run that hits it
             is reported, since its result can then depend on the machine.
         origin (tuple): Position of img[0, 0, 0] in the whole image (blockwise).
-        verbose (bool): Print a line per round.
-        return_stats (bool): Also return the per-round stats.
+        verbose (bool): Print a line per step.
+        return_stats (bool): Also return the stats.
     """
+    pre = []
+    if prepass:
+        t0 = time.perf_counter()
+        nthreads = nb.get_num_threads()
+        nb.set_num_threads(max(1, min(num_threads, nb.config.NUMBA_NUM_THREADS)))
+        try:
+            img = separate_labels(img, side=side, origin=origin)
+            img = remove_pinches(img, origin=origin, verbose=verbose)
+            img = separate_labels(img, avoid_pinches=True, origin=origin)
+        finally:
+            nb.set_num_threads(nthreads)
+        st = dict(round="prepass", touching=int(contact_mask(img).sum()))
+        st["time"] = round(time.perf_counter() - t0, 2)
+        pre.append(st)
+        if verbose:
+            print(f"separate_cells, prepass: touching {st['touching']}, time {st['time']}")
+    out, stats = _separate_sites(
+        img, cell, max_rounds, num_threads, polish, time_limit, origin, verbose
+    )
+    return (out, pre + stats) if return_stats else out
+
+
+def _separate_sites(img, cell, max_rounds, workers, polish, time_limit, origin, verbose):
+    """The 0/1 programs of separate_cells for every contact site of img: returns the
+    separated copy and the per-round stats."""
     if cell < CROP + WRITE:
         raise ValueError(f"cell must be at least {CROP + WRITE}")
     img = np.array(img, copy=True, order="C")
@@ -769,4 +815,4 @@ def separate_cells(
         if pool:
             pool.close()
             pool.join()
-    return (img, stats) if return_stats else img
+    return img, stats

@@ -179,6 +179,8 @@ def process_image(
             continue
         if op in ("remove_pinches", "reconnect", "separate_labels", "separate_cells"):
             kwargs.setdefault("origin", origin)
+        if op == "separate_cells":
+            kwargs.setdefault("num_threads", num_threads)
         if op.startswith("roi"):
             roiop = op[3:]
             roi = opdict[roiop](roi, **kwargs)

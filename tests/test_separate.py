@@ -1,5 +1,5 @@
 """separate_cells: contacts removed, pieces kept and connected, no new pinch, and blocks
-with origin equal to the whole image."""
+with origin equal to the whole image; with and without the prepass."""
 
 import numpy as np
 import pytest
@@ -45,32 +45,88 @@ def cells():
 def test_crossing_processes():
     """Neither contact voxel of two crossing lines can be emptied: one line is rerouted."""
     img = crossing()
-    out = separate_cells(img, verbose=False)
+    out = separate_cells(img, prepass=False, verbose=False)
     check(img, out)
     assert (out != img).sum() == 8
 
 
-def test_cells(cells):
-    out, stats = separate_cells(cells, verbose=False, return_stats=True)
+@pytest.mark.parametrize("prepass", [True, False])
+def test_cells(cells, prepass):
+    out, stats = separate_cells(cells, prepass=prepass, verbose=False, return_stats=True)
     check(cells, out)
     assert stats[-1]["touching"] == 0
+    assert (stats[0]["round"] == "prepass") == prepass
 
 
 def test_block_equals_whole(cells):
-    whole = separate_cells(cells, verbose=False)
+    whole = separate_cells(cells, prepass=False, verbose=False)
     lo, hi, halo = np.array([20, 0, 0]), np.array([40, 30, 12]), 12
     wlo, whi = np.maximum(lo - halo, 0), np.minimum(hi + halo, cells.shape)
     block = separate_cells(
-        cells[tuple(slice(a, b) for a, b in zip(wlo, whi))], origin=tuple(wlo), verbose=False
+        cells[tuple(slice(a, b) for a, b in zip(wlo, whi))],
+        prepass=False,
+        origin=tuple(wlo),
+        verbose=False,
     )
     core = tuple(slice(a - w, b - w) for a, b, w in zip(lo, hi, wlo))
     np.testing.assert_array_equal(block[core], whole[tuple(slice(a, b) for a, b in zip(lo, hi))])
 
 
-def test_workers_equal_serial(cells):
+def test_threads_equal_serial(cells):
     np.testing.assert_array_equal(
-        separate_cells(cells, workers=2, verbose=False), separate_cells(cells, verbose=False)
+        separate_cells(cells, num_threads=2, verbose=False), separate_cells(cells, verbose=False)
     )
+
+
+@pytest.fixture(scope="module")
+def dense():
+    """A dense packing of 60 cells (Voronoi regions of random seeds), no ECS."""
+    rng = np.random.default_rng(0)
+    shape = (48, 48, 24)
+    seeds = rng.uniform(0, 1, (60, 3)) * shape
+    grid = np.stack(np.meshgrid(*[np.arange(n) + 0.5 for n in shape], indexing="ij"), -1)
+    d = ((grid[..., None, :] - seeds) ** 2).sum(-1)
+    return (d.argmin(-1) + 1).astype(np.int64)
+
+
+def test_dense(dense):
+    """Densely packed cells: every contact removed, no cell lost or split, no pinch."""
+    out, stats = separate_cells(dense, verbose=False, return_stats=True)
+    assert stats[0]["round"] == "prepass"
+    assert not contact_mask(out).any()
+    assert not _pinched_cubes(out).any()
+    assert set(pieces(out)) == set(pieces(dense))
+    assert all(n == 1 for n in pieces(out).values())
+
+
+def test_dense_block_equals_whole(dense):
+    whole = separate_cells(dense, verbose=False)
+    lo, hi, halo = np.array([24, 0, 0]), np.array([48, 48, 24]), 24
+    wlo, whi = np.maximum(lo - halo, 0), np.minimum(hi + halo, dense.shape)
+    block = separate_cells(
+        dense[tuple(slice(a, b) for a, b in zip(wlo, whi))], origin=tuple(wlo), verbose=False
+    )
+    core = tuple(slice(a - w, b - w) for a, b, w in zip(lo, hi, wlo))
+    np.testing.assert_array_equal(block[core], whole[tuple(slice(a, b) for a, b in zip(lo, hi))])
+
+
+def test_process_image_passes_threads(monkeypatch):
+    """process_image gives separate_cells its num_threads and origin."""
+    from imagemesh.image import np2pv
+
+    from emimesh import process_image_data as pid
+
+    seen = {}
+
+    def fake(img, **kw):
+        seen.update(kw)
+        return img
+
+    monkeypatch.setitem(pid.opdict, "separate_cells", fake)
+    img = np.zeros((6, 6, 6), np.int64)
+    img[1:3, 1:3, 1:3] = 7
+    pid.process_image(np2pv(img, (1, 1, 1)), dx=1, operations=[["separate_cells"]], num_threads=3)
+    assert seen["num_threads"] == 3 and "origin" in seen
 
 
 def test_operations():
