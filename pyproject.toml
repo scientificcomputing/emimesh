@@ -15,7 +15,7 @@ dependencies = [
     "cloud-volume",
     "connected-components-3d",
     "cmocean",
-    "nbmorph>=0.3.2",
+    "nbmorph>=0.4.0",
     "networkx",
     "highspy",
     "numba",
