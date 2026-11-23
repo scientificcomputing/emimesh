@@ -132,3 +132,29 @@ def test_process_image_passes_threads(monkeypatch):
 def test_operations():
     assert opdict["separate_cells"] is separate_cells
     assert opdict["separate_labels"] is separate_labels
+
+
+@pytest.mark.parametrize("op", ["separate_labels", "separate_cells"])
+def test_process_image_windows_agree(dense, op):
+    """Overlapping windows processed with keep_ids agree in their common core, although
+    process_image's sequential labels differ between them (the separation's tie-breaks
+    depend on label values, so it gets the input ids)."""
+    from imagemesh.image import np2pv
+
+    from emimesh.process_image_data import process_image
+
+    rng = np.random.default_rng(1)
+    ids = np.sort(rng.choice(10**9, dense.max() + 1, replace=False)) + 2
+    body = ids[dense]
+    body[:, :, :2] = 0  # a little ECS
+
+    def proc(lo, hi):
+        sl = tuple(slice(a, b) for a, b in zip(lo, hi))
+        grid = np2pv(body[sl], (1, 1, 1))
+        grid.origin = lo
+        out, *_ = process_image(grid, dx=1, operations=[[op]], keep_ids=True)
+        return np.asarray(out["data"]).reshape(np.array(out.dimensions) - 1, order="F")
+
+    whole = proc((0, 0, 0), body.shape)
+    win = proc((16, 0, 0), body.shape)  # drops the cells left of x = 16 from the labels
+    np.testing.assert_array_equal(win[40 - 16 :], whole[40:])

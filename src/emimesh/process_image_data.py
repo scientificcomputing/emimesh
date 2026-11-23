@@ -40,6 +40,11 @@ opdict = {
     "separate_cells": separate_cells,
 }
 
+# operations run on the input labels instead of the sequential ones: they break ties
+# by label values (nbmorph's pseudo-random bit of a label pair), so that overlapping
+# windows of a larger image agree only with labels that are the same in both
+INPUT_ID_OPS = ("separate_labels", "separate_cells")
+
 
 def _parse_to_dict(values):
     result = {}
@@ -141,7 +146,8 @@ def process_image(
         raise ValueError("keep_ids: labels must be in 2 .. 2**63 - 1 (1 is the ECS label)")
 
     # remap labels to smaller, sequential ints (monotone: ties between labels
-    # resolve the same way in overlapping windows)
+    # resolved by their order resolve the same way in overlapping windows; the
+    # INPUT_ID_OPS, whose tie-breaks depend on label values, get the input labels)
     remapping = {int(c): i for i, c in enumerate([0] + cell_labels)}
     remap = lambda ids: [remapping[int(i)] for i in ids if i in remapping.keys()]
     img = fastremap.remap(img, remapping)
@@ -187,6 +193,13 @@ def process_image(
         elif op == "reconnect":
             img = reconnect(ref, img, **kwargs)
             ref = img.copy()
+        elif op in INPUT_ID_OPS:
+            # on the input labels: their tie-breaks depend on label values, and the
+            # sequential labels differ between overlapping windows
+            ids = np.array(list(remapping), np.uint64)
+            ids = ids.astype(np.int64) if ids.max(initial=0) < 2**63 else ids
+            out = opdict[op](ids[np.asarray(img, np.intp)], **kwargs)
+            img = fastremap.remap(out, remapping).astype(img.dtype)
         else:
             img = opdict[op](img, **kwargs)
         if op == "upsample":
