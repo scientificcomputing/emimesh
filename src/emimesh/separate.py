@@ -666,7 +666,7 @@ def _init_worker():
 
 def separate_cells(
     img,
-    side="smooth",
+    side="both",
     prepass=True,
     num_threads=1,
     cell=20,
@@ -697,8 +697,8 @@ def separate_cells(
     Args:
         img (np.ndarray): 3D label image (for blocks: the whole image's labels).
         side (str): Which voxel of a contact the first separate_labels empties:
-            "smooth" (one-voxel ECS layer, the more convex side), "both" (two-voxel
-            layer), or "label"; see nbmorph.separate_labels.
+            "both" (both: a symmetric two-voxel layer) or "label" (the larger
+            label: a one-voxel layer); see nbmorph.separate_labels.
         prepass (bool): Run the fast topology-keeping passes before the programs.
         num_threads (int): Numba threads of the prepass and processes for the
             programs (process_image passes its num_threads).
@@ -713,6 +713,8 @@ def separate_cells(
         verbose (bool): Print a line per step.
         return_stats (bool): Also return the stats.
     """
+    if side not in ("both", "label"):
+        raise ValueError('side must be "both" or "label"')
     pre = []
     if prepass:
         t0 = time.perf_counter()

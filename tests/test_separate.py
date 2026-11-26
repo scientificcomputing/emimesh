@@ -158,3 +158,10 @@ def test_process_image_windows_agree(dense, op):
     whole = proc((0, 0, 0), body.shape)
     win = proc((16, 0, 0), body.shape)  # drops the cells left of x = 16 from the labels
     np.testing.assert_array_equal(win[40 - 16 :], whole[40:])
+
+
+def test_separate_cells_side():
+    """Only the symmetric ("both") and the label rule are offered."""
+    img = np.zeros((4, 4, 4), np.int64)
+    with pytest.raises(ValueError):
+        separate_cells(img, side="smooth")
