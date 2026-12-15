@@ -1,6 +1,8 @@
 """separate_cells: contacts removed, pieces kept and connected, no new pinch, and blocks
 with origin equal to the whole image; with and without the prepass."""
 
+import multiprocessing
+
 import numpy as np
 import pytest
 from imagemesh.pinches import _pinched_cubes
@@ -165,3 +167,29 @@ def test_separate_cells_side():
     img = np.zeros((4, 4, 4), np.int64)
     with pytest.raises(ValueError):
         separate_cells(img, side="smooth")
+
+
+def test_pool_without_fork(monkeypatch):
+    """The pool on a platform that has no fork (Windows) gives the serial result.
+
+    Only Windows takes that branch, so nothing else here would exercise it: a
+    regression in it would stay hidden until Windows CI ran. Pretending fork does
+    not exist runs the same code path everywhere. It also checks what spawn needs
+    and fork does not -- the initializer, the task function and every payload have
+    to pickle -- which is what breaks in practice."""
+    real = multiprocessing.get_context
+
+    def no_fork(method=None):
+        if method == "fork":  # what Windows raises
+            raise ValueError("cannot find context for 'fork'")
+        return real(method)
+
+    monkeypatch.setattr(multiprocessing, "get_all_start_methods", lambda: ["spawn"])
+    monkeypatch.setattr(multiprocessing, "get_context", no_fork)
+    img = np.zeros((24, 24, 24), np.int64)
+    img[2:22, 2:22, 2:11] = 1
+    img[2:22, 2:22, 11:22] = 2
+    img[6:10, 6:10, 9:13] = 1  # a corner contact the fast passes cannot separate
+    spawned = separate_cells(img, num_threads=2, verbose=False)
+    np.testing.assert_array_equal(spawned, separate_cells(img, num_threads=1, verbose=False))
+    assert not contact_mask(spawned).any()
