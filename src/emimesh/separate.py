@@ -749,8 +749,12 @@ def _separate_sites(img, cell, max_rounds, workers, polish, time_limit, origin, 
         import multiprocessing as mp
 
         # fork: workers inherit the loaded modules and compiled functions and never
-        # re-run the caller's script (spawn would, without a __main__ guard)
-        pool = mp.get_context("fork").Pool(workers, initializer=_init_worker)
+        # re-run the caller's script (spawn would, without a __main__ guard).
+        # Windows has no fork, so there it is spawn: every worker re-imports this
+        # module, and a caller that drives separate_cells from a script of its own
+        # needs an if __name__ == "__main__": guard for it.
+        method = "fork" if "fork" in mp.get_all_start_methods() else "spawn"
+        pool = mp.get_context(method).Pool(workers, initializer=_init_worker)
     stats = []
     try:
         for rnd in range(max_rounds):
